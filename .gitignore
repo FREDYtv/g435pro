@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.venv/
+venv/
+env/
+
+# PyInstaller / сборка
+build/
+dist/
+*.spec.bak
+
+# Локальное окружение и секреты
+.env
+.env.*
+*.local
+
+# Журналы и прочее
+*.log
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/

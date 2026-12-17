@@ -1,0 +1,6 @@
+hidapi>=0.14
+PySide6-Essentials>=6.6
+sounddevice>=0.4.6
+numpy>=1.24
+pyinstaller>=6.0
+pycaw>=20230407
