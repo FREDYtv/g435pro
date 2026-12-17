@@ -657,3 +657,27 @@ def test_failed_read_is_not_retried_while_audio_plays(monkeypatch):
     Monitor(Settings())
     time.sleep(0.35)
     assert len(calls) == 1                                       # старый код после сбоя долбил донгл каждые 3 с (здесь 0.02 с)
+
+
+# ---------- иконка приложения и скрытая «Лаборатория» ----------
+def test_lab_tab_hidden_by_default_and_toggled_by_setting(monkeypatch, tmp_path):
+    app, a = _app_window(monkeypatch, tmp_path)
+    labels = lambda: {b.label for b in a.win.nav.buttons()}
+    assert a.s["show_lab"] is False
+    assert labels() == {"Главная", "Настройки"}
+    texts = [w.text() for w in a.win.findChildren(type(a.win.sub))]
+    assert any("Показывать вкладку «Лаборатория»" in t for t in texts)
+    a.s["show_lab"] = True; a.apply()
+    assert labels() == {"Главная", "Лаборатория", "Настройки"}
+    a.s["show_lab"] = False; a.apply()
+    assert labels() == {"Главная", "Настройки"}
+    a.quit()
+
+
+def test_app_icon_assets_and_packaging_config():
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    ico = (root / "assets" / "g435pro.ico").read_bytes()
+    assert ico[:4] == b"\x00\x00\x01\x00" and int.from_bytes(ico[4:6], "little") >= 6
+    assert "icon='assets/g435pro.ico'" in (root / "G435Pro.spec").read_text(encoding="utf-8")
+    assert "SetupIconFile=assets\\g435pro.ico" in (root / "installer.iss").read_text(encoding="utf-8")

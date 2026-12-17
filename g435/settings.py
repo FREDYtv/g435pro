@@ -4,6 +4,7 @@ DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "G435Pro"
 FILE = os.path.join(DIR, "settings.json")
 DEFAULTS = {"interval_min": 15, "autostart": False, "notify_low": True, "low_threshold": 20,
             "theme": "dark", "tray_style": "badge", "tray_size": "medium", "tray_colors": "level", "keepalive_mode": "fluctuate", "wake_experiment": False,
+            "show_lab": False,
             "notify_off_on_start": True,
             "power_off_on_shutdown": True, "power_off_on_sleep": False, "off_cmd": ""}
 

@@ -1,9 +1,11 @@
 [Setup]
 AppName=G435 Pro
-AppVersion=1.0.1
+AppVersion=1.1.0
 DefaultDirName={autopf}\G435Pro
 DefaultGroupName=G435 Pro
 OutputBaseFilename=G435Pro-Setup
+SetupIconFile=assets\g435pro.ico
+UninstallDisplayIcon={app}\G435Pro.exe
 PrivilegesRequired=lowest
 [Files]
 Source: "dist\G435Pro\*"; DestDir: "{app}"; Flags: recursesubdirs

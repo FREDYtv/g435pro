@@ -114,6 +114,7 @@ class Window(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground); self.setFixedSize(380, 700)
         self.root = QVBoxLayout(self); self.root.setContentsMargins(16, 14, 16, 10); self.root.setSpacing(8)
         self.stack = None
+        self.pages_key = None
         self.build()
 
     def paintEvent(self, _):
@@ -124,6 +125,8 @@ class Window(QWidget):
     # ---- каркас: заголовок, страницы, нижняя навигация -----------------------------------------------
     def build(self, tab=0):
         self.t = THEMES[self.s["theme"]]; self.setStyleSheet(sty(self.t))
+        show_lab = bool(self.s.get("show_lab"))
+        self.pages_key = (self.s["theme"], show_lab)
         while self.root.count():                                   # полностью пересобираем (смена темы)
             it = self.root.takeAt(0)
             if it.widget(): it.widget().deleteLater()
@@ -136,10 +139,16 @@ class Window(QWidget):
         self.stack.addWidget(self.home()); self.stack.addWidget(self.lab_page()); self.stack.addWidget(self.settings_page())
         self.root.addWidget(self.stack, 1)
         nav = QHBoxLayout(); nav.setSpacing(4); self.nav = QButtonGroup(self); self.nav.setExclusive(True)
-        for k, (ico, txt) in enumerate((("house", "Главная"), ("flask", "Лаборатория"), ("gear", "Настройки"))):
-            b = NavButton(self.t, ico, txt); self.nav.addButton(b, k); nav.addWidget(b, 1)
+        items = [(self.HOME, "house", "Главная")]
+        if show_lab:
+            items.append((self.LAB, "flask", "Лаборатория"))
+        items.append((self.SETTINGS, "gear", "Настройки"))
+        for page, ico, txt in items:
+            b = NavButton(self.t, ico, txt); self.nav.addButton(b, page); nav.addWidget(b, 1)
         self.nav.idClicked.connect(self.go)
         self.root.addLayout(nav)
+        if tab == self.LAB and not show_lab:
+            tab = self.SETTINGS
         self.go(tab)
 
     def _drop(self, lay):
@@ -232,7 +241,12 @@ class Window(QWidget):
         self.cmd_edit = QLineEdit(s["off_cmd"]); self.cmd_edit.setPlaceholderText("команда, если наушники выключены при старте")
         def save_cmd(): s["off_cmd"] = self.cmd_edit.text(); s.save()
         self.cmd_edit.editingFinished.connect(save_cmd); c.addSpacing(4); c.addWidget(self.cmd_edit)
-        h = QLabel("Если наушники всё равно засыпают — выберите сигнал Sine. Команда выполняется один раз при старте и после сна, если наушники выключены (например, скрипт внешнего «нажимателя» кнопки). Журналы и эксперименты — на вкладке «Лаборатория».")
+        h = QLabel("Если наушники всё равно засыпают — выберите сигнал Sine. Команда выполняется один раз при старте и после сна, если наушники выключены (например, скрипт внешнего «нажимателя» кнопки).")
+        h.setObjectName("hint"); h.setWordWrap(True); c.addSpacing(4); c.addWidget(h)
+
+        c = section("Диагностика")
+        c.addWidget(row(self.t, "Показывать вкладку «Лаборатория»", toggle("show_lab", lambda _x: self.app.apply()), "flask"))
+        h = QLabel("Эксперименты с донглом, журналы lab.log и events.log, копирование диагностики. Вкладка нужна не всегда — по умолчанию скрыта.")
         h.setObjectName("hint"); h.setWordWrap(True); c.addSpacing(4); c.addWidget(h)
         v.addStretch(1)
         return scroll(col)
@@ -359,7 +373,8 @@ class App:
         if hasattr(self, "win") and hasattr(self.win, "update_preview"):
             self.win.update_preview()
         self.tray.setIcon(self.tray_icon(self.mon.state.percent))
-        if self.win.t is not THEMES[self.s["theme"]]:
+        key = (self.s["theme"], bool(self.s.get("show_lab")))
+        if self.win.pages_key != key:
             self.win.build(Window.SETTINGS)
         self.mon._ev.set()
 

@@ -24,6 +24,7 @@ exe = EXE(
     name='G435Pro',
     debug=False,
     bootloader_ignore_signals=False,
+    icon='assets/g435pro.ico',
     strip=False,
     upx=True,
     console=False,
