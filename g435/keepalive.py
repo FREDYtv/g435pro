@@ -6,11 +6,14 @@
 Поток открывается только на устройстве G435 (WASAPI shared), сам переоткрывается при его пропаже.
 """
 import threading
+import time
 
 import numpy as np
 import sounddevice as sd
 
 MIN_SAMPLE = 3.0518509e-5      # 1/32767 — минимальное отклонение 16-бит от нуля
+REFRESH_EVERY = 10.0           # не чаще раза в 10 с обновлять список устройств PortAudio
+RETRY_WAIT = 3.0               # пауза перед повтором, если G435 не найден
 
 
 def find_g435_output():
@@ -31,8 +34,9 @@ class KeepAlive:
     def start(self):
         if self._t and self._t.is_alive():
             return
-        self._stop.clear()
-        self._t = threading.Thread(target=self._loop, daemon=True)
+        stop = threading.Event()                  # свой Event на каждый поток: старый поток не оживёт после restart
+        self._stop = stop
+        self._t = threading.Thread(target=self._loop, args=(stop,), daemon=True)
         self._t.start()
 
     def stop(self):
@@ -41,7 +45,7 @@ class KeepAlive:
     def restart(self):
         self.stop()
         if self._t:
-            self._t.join(timeout=3)
+            self._t.join(timeout=8)
         self.start()
 
     def _make_callback(self, rate):
@@ -63,13 +67,19 @@ class KeepAlive:
             state["n"] = n0 + frames
         return cb
 
-    def _loop(self):
-        while not self._stop.is_set():
+    def _loop(self, stop):
+        last_refresh, force_refresh = 0.0, False
+        while not stop.is_set():
             stream = None
             try:
-                sd._terminate(); sd._initialize()          # обновить список устройств
+                # PortAudio переинициализируем только если устройство не найдено/не открылось, и не чаще REFRESH_EVERY:
+                # Pa_Terminate/Pa_Initialize дёргает весь WASAPI-стек процесса и при частых повторах может мешать звуку.
+                if force_refresh and time.time() - last_refresh >= REFRESH_EVERY:
+                    sd._terminate(); sd._initialize()
+                    last_refresh, force_refresh = time.time(), False
                 dev = find_g435_output()
                 if dev is None:
+                    force_refresh = True
                     raise RuntimeError("G435 не найден в списке аудио")
                 info = sd.query_devices(dev)
                 rate = int(info["default_samplerate"])
@@ -78,13 +88,15 @@ class KeepAlive:
                                          callback=self._make_callback(rate))
                 stream.start()
                 self.active = True
-                while not self._stop.wait(2) and stream.active:
+                force_refresh = False
+                while not stop.wait(2) and stream.active:
                     pass
+                force_refresh = not stream.active
             except Exception:
-                pass
+                force_refresh = True
             finally:
                 self.active = False
                 if stream:
                     try: stream.close()
                     except Exception: pass
-            self._stop.wait(5)                             # повторная попытка (переподключение)
+            stop.wait(RETRY_WAIT)

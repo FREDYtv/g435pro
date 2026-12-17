@@ -337,6 +337,7 @@ class App:
         q = QAction("Выход", m); q.triggered.connect(self.quit); m.addAction(q); self.tray.setContextMenu(m)
         self.tray.activated.connect(lambda r: r in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick) and self.win.toggle_at_tray())
         self.mon.changed.connect(self.on_state); self.mon.woke.connect(self.mon.after_resume)
+        self.mon.postponed.connect(self.on_refresh_postponed)
         self.bridge = Bridge(); self.bridge.done.connect(self.win.show_lab_result)
         self.watch = SessionWatcher(on_end=self.on_session_end, on_suspend=self.on_suspend, on_resume=self.mon.after_resume, log=self.mon._event, on_devchange=self.mon.devices_changed)
         self.watch.start()
@@ -378,6 +379,11 @@ class App:
             elif st.percent > self.s["low_threshold"] + 5:
                 self.warned = False
 
+    def on_refresh_postponed(self):
+        self.notify("Обновление заряда отложено",
+                    "Играет звук — чтобы не прервать его, заряд обновится после паузы.",
+                    "clock", self.win.t["accent"], 5000)
+
     def on_startup_off(self):
         if self.s["notify_off_on_start"]:
             self.notify("G435 не на связи", "Наушники выключены. Включите их кнопкой питания.",
@@ -417,7 +423,7 @@ class App:
             except Exception as e: power.log(f"suspend: {e!r}")
 
     def quit(self):
-        self.watch.stop(); self.ka.stop(); self.tray.hide(); self.qa.quit()
+        self.mon.stop(); self.watch.stop(); self.ka.stop(); self.tray.hide(); self.qa.quit()
 
     def run(self): return self.qa.exec()
 

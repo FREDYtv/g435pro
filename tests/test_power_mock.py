@@ -7,6 +7,32 @@ import pytest
 from g435 import power, protocol as P, transport as T
 
 
+@pytest.fixture(autouse=True)
+def _block_real_dongle_polls(monkeypatch, tmp_path):
+    """Фоновый Monitor в тестах не должен трогать настоящий донгл/звук, журналы и задачу планировщика.
+    После каждого теста все созданные Monitor останавливаются, чтобы их потоки не мешали следующим тестам."""
+    from g435 import monitor, shutdowntask
+    monkeypatch.setattr(monitor, "other_audio_playing", lambda: True)
+    monkeypatch.setattr(monitor, "DIR", str(tmp_path))
+    monkeypatch.setattr(shutdowntask, "install", lambda: 0)
+    monkeypatch.setattr(shutdowntask, "remove", lambda: 0)
+    created = []
+    orig_init = monitor.Monitor.__init__
+
+    def track_init(self, *a, **k):
+        orig_init(self, *a, **k)
+        created.append(self)
+
+    monkeypatch.setattr(monitor.Monitor, "__init__", track_init)
+    yield
+    for mon in created:
+        mon.stop()
+    for mon in created:
+        t = getattr(mon, "_thread", None)
+        if t is not None:
+            t.join(timeout=2)
+
+
 class FakeHeadset:
     def __init__(self, on=True, mode=0, obeys_mmi=True):
         self.on, self.mode, self.obeys_mmi, self.sent = on, mode, obeys_mmi, []
@@ -187,7 +213,8 @@ def test_app_constructs_and_filter_swallows_session_messages(monkeypatch, tmp_pa
     sys.modules.setdefault("sounddevice", types.ModuleType("sounddevice"))
     sys.modules.setdefault("winreg", types.ModuleType("winreg"))
     from ctypes import wintypes
-    from g435 import app, settings
+    from g435 import app, settings, keepalive
+    monkeypatch.setattr(keepalive.KeepAlive, "_loop", lambda self, stop: stop.wait())    # тесты не открывают реальный звук
     monkeypatch.setattr(settings, "DIR", str(tmp_path)); monkeypatch.setattr(settings, "FILE", str(tmp_path / "s.json"))
     a = app.App()
     f = a._session_filter
@@ -261,7 +288,8 @@ def test_session_end_powers_off_in_process_without_subprocess(monkeypatch, tmp_p
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     sys.modules.setdefault("sounddevice", types.ModuleType("sounddevice"))
     sys.modules.setdefault("winreg", types.ModuleType("winreg"))
-    from g435 import app, cli, settings
+    from g435 import app, cli, settings, keepalive
+    monkeypatch.setattr(keepalive.KeepAlive, "_loop", lambda self, stop: stop.wait())
     monkeypatch.setattr(settings, "DIR", str(tmp_path)); monkeypatch.setattr(settings, "FILE", str(tmp_path / "s.json"))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(AssertionError("subprocess запрещён")))
     calls = []
@@ -357,7 +385,7 @@ def test_devices_changed_refreshes_only_when_headset_not_connected():
     from g435.monitor import Monitor, State
     from g435.settings import Settings
     mon = Monitor(Settings()); calls = []
-    mon.refresh = lambda: calls.append(1)
+    mon._nudge = lambda: calls.append(1)
     mon.state = State(ok=True); mon.devices_changed(); assert calls == []
     mon.state = State(ok=False); mon.devices_changed(); assert calls == [1]
 
@@ -378,6 +406,7 @@ def test_boot_scenario_headset_links_up_later_without_manual_refresh(monkeypatch
     """Windows загрузилась, программа стартовала раньше радиосвязи: сначала «выключены», потом связь появляется сама."""
     import time
     from g435 import transport as T
+    from g435 import monitor as M
     from g435.monitor import Monitor
     from g435.settings import Settings
     n = {"i": 0}
@@ -386,6 +415,7 @@ def test_boot_scenario_headset_links_up_later_without_manual_refresh(monkeypatch
         if n["i"] <= 3:
             raise T.HeadsetOff()
         return T.Reading(3900, 70, "0ACB")
+    monkeypatch.setattr(M, "other_audio_playing", lambda: False)
     monkeypatch.setattr(T, "read_battery", fake_read)
     monkeypatch.setattr(T, "dongle_present", lambda: True)
     monkeypatch.setattr(Monitor, "retry_delay", staticmethod(lambda k: 0.05))
@@ -406,7 +436,8 @@ def _app_window(monkeypatch, tmp_path):
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     sys.modules.setdefault("sounddevice", types.ModuleType("sounddevice"))
     sys.modules.setdefault("winreg", types.ModuleType("winreg"))
-    from g435 import app, settings
+    from g435 import app, settings, keepalive
+    monkeypatch.setattr(keepalive.KeepAlive, "_loop", lambda self, stop: stop.wait())    # не трогаем реальный звук в тестах
     monkeypatch.setattr(settings, "DIR", str(tmp_path)); monkeypatch.setattr(settings, "FILE", str(tmp_path / "s.json"))
     return app, app.App()
 
@@ -544,3 +575,85 @@ def test_toast_shows_and_sets_text(monkeypatch, tmp_path):
     assert a.toast.isVisible() and a.toast.title_lbl.text() == "G435: низкий заряд"
     a.toast.hide()
     a.quit()
+
+
+# ---------- защита звука: не опрашивать донгл во время воспроизведения ----------
+def test_busy_uses_active_session_state_and_is_conservative(monkeypatch):
+    import os
+    import pycaw.pycaw as pw
+    from g435 import busy
+
+    class Proc:
+        def __init__(self, pid):
+            self.pid = pid
+
+    class Sess:
+        def __init__(self, pid, state):
+            self.Process = Proc(pid) if pid is not None else None
+            self.State = state
+
+    monkeypatch.setattr(pw.AudioUtilities, "GetAllSessions", classmethod(lambda cls: [Sess(os.getpid(), 1)]))
+    assert busy.other_audio_playing() is False                   # своя же сессия (Fluctuate) не считается
+    monkeypatch.setattr(pw.AudioUtilities, "GetAllSessions", classmethod(lambda cls: [Sess(999999, 1)]))
+    assert busy.other_audio_playing() is True                    # активная сессия, даже если пик почти нулевой
+    monkeypatch.setattr(pw.AudioUtilities, "GetAllSessions", classmethod(lambda cls: [Sess(999999, 2)]))
+    assert busy.other_audio_playing() is False                   # сессия неактивна
+    monkeypatch.setattr(pw.AudioUtilities, "GetAllSessions", classmethod(lambda cls: (_ for _ in ()).throw(OSError("com"))))
+    assert busy.other_audio_playing() is True                    # ошибка проверки: звуком не рискуем
+
+
+def test_monitor_waits_for_silence_instead_of_polling_during_audio(monkeypatch):
+    import time
+    from PySide6.QtCore import Qt
+    from g435 import monitor as M
+    from g435.monitor import Monitor
+    from g435.settings import Settings
+    audio, calls = {"on": True}, []
+
+    def fake_read():
+        calls.append(1)
+        return T.Reading(3900, 70, "0ACB")
+
+    monkeypatch.setattr(T, "read_battery", fake_read)
+    monkeypatch.setattr(T, "dongle_present", lambda: True)
+    monkeypatch.setattr(M, "other_audio_playing", lambda: audio["on"])
+    monkeypatch.setattr(Monitor, "QUIET_DELAY", 0.05)
+    monkeypatch.setattr(Monitor, "POLL_DEFER_WAIT", 0.02)
+    monkeypatch.setattr(Monitor, "POLL_QUIET_STEP", 0.01)
+    monkeypatch.setattr(Monitor, "SLICE", 0.02)
+    mon = Monitor(Settings())
+    postponed = []
+    mon.postponed.connect(lambda: postponed.append(1), Qt.DirectConnection)
+    time.sleep(0.25)
+    assert calls == []                                           # пока играет звук — ни первого опроса, ни опроса по таймеру
+    mon.refresh()
+    time.sleep(0.1)
+    assert calls == [] and postponed                             # ручное «Обновить» отложено и показано уведомление
+    audio["on"] = False
+    end = time.time() + 3
+    while time.time() < end and not mon.state.ok:
+        time.sleep(0.02)
+    assert calls == [1] and mon.state.ok and mon.state.percent == 70
+
+
+def test_failed_read_is_not_retried_while_audio_plays(monkeypatch):
+    import time
+    from g435 import monitor as M
+    from g435.monitor import Monitor
+    from g435.settings import Settings
+    audio, calls = {"on": False}, []
+
+    def fake_read():
+        calls.append(1)
+        audio["on"] = True                                       # звук пошёл сразу после начала опроса
+        raise T.NoReply()
+
+    monkeypatch.setattr(T, "read_battery", fake_read)
+    monkeypatch.setattr(T, "dongle_present", lambda: True)
+    monkeypatch.setattr(M, "other_audio_playing", lambda: audio["on"])
+    monkeypatch.setattr(Monitor, "retry_delay", staticmethod(lambda n: 0.02))
+    monkeypatch.setattr(Monitor, "SLICE", 0.02)
+    monkeypatch.setattr(Monitor, "POLL_DEFER_WAIT", 0.02)
+    Monitor(Settings())
+    time.sleep(0.35)
+    assert len(calls) == 1                                       # старый код после сбоя долбил донгл каждые 3 с (здесь 0.02 с)

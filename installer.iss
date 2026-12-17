@@ -1,6 +1,6 @@
 [Setup]
 AppName=G435 Pro
-AppVersion=1.0.0
+AppVersion=1.0.1
 DefaultDirName={autopf}\G435Pro
 DefaultGroupName=G435 Pro
 OutputBaseFilename=G435Pro-Setup

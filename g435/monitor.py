@@ -32,6 +32,7 @@ class Monitor(QObject):
     changed = Signal(object)
     woke = Signal()               # старт Windows / выход из сна
     startup_off = Signal()        # наушники так и не появились на связи через 25 с после старта/сна
+    postponed = Signal()          # ручное «Обновить» отложено: играет звук, опрос донгла оборвал бы его
 
     def __init__(self, settings):
         super().__init__()
@@ -42,18 +43,28 @@ class Monitor(QObject):
         self._startup_check = True        # проверка «наушники выключены?» при старте и после сна
         self._retry, self._off_since = 0, None
         self._prev_ok = None
+        self._stopped = threading.Event()
         self.est = BatteryEstimator(mv_to_percent)
-        threading.Thread(target=self._loop, daemon=True).start()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stopped.set()
+        self._ev.set()
 
     def refresh(self):
+        """Явное «Обновить сейчас» (кнопка/трей): если играет звук, опрос будет отложен с уведомлением."""
         self._manual = True
+        self._ev.set()
+
+    def _nudge(self):
+        """Автоматическое пробуждение петли (сон/устройства) — без приоритета над защитой звука."""
         self._ev.set()
 
     def after_resume(self):
         self._startup_check = True
         self._retry, self._off_since = 0, None
-        self.refresh()
-        self.refresh()
+        self._nudge()
 
     def _event(self, line):
         try:
@@ -101,22 +112,54 @@ class Monitor(QObject):
                 self._log(f"[{dongle}] чтение после reconnect: {e!r}"); continue
         self._log(f"[{dongle}] reconnect отправлен, наушники не ответили (выключенные наушники не просыпаются)")
 
+    POLL_DEFER_WAIT = 1.0         # как часто проверять окончание звука, пока он играет
+    POLL_QUIET_STEP = 0.25        # шаг ожидания тишины
+    QUIET_DELAY = 2.0             # сколько секунд тишина должна держаться (пауза между треками не считается)
+
+    def _audio_playing(self):
+        return T.dongle_present() and other_audio_playing()
+
+    def _wait_for_silence(self):
+        """Ждёт, пока в других программах перестанет играть звук.
+
+        Опрос 0ACB переводит USB-мост в bootloader и обрывает звук ~0.6–1 с. Поэтому
+        автоматический опрос (и ретраи после сбоя) ждёт настоящей паузы, а не «30 минут»."""
+        quiet_since = None
+        while not self._stopped.is_set():
+            if self._audio_playing():
+                quiet_since = None
+                if self._ev.wait(self.POLL_DEFER_WAIT):
+                    self._ev.clear()
+                    manual, self._manual = self._manual, False
+                    if manual:
+                        self.postponed.emit()
+            else:
+                if quiet_since is None:
+                    quiet_since = time.time()
+                left = self.QUIET_DELAY - (time.time() - quiet_since)
+                if left <= 0:
+                    return
+                if self._ev.wait(min(self.POLL_QUIET_STEP, left)):
+                    self._ev.clear()
+                    self._manual = False
+
     def _loop(self):
         last_wall = time.time()
         first = True
-        defer_since = None
-        while True:
+        while not self._stopped.is_set():
             now = time.time()
             if now - last_wall > 120 + self.s["interval_min"] * 60 and not first:
                 self.woke.emit()               # часы «прыгнули» — был сон
             last_wall = now
             manual, self._manual = self._manual, False
-            # DongleNo-interrupt: на донгле 0ACB опрос обрывает звук ~1 с — ждём тишины (макс. 30 мин)
-            if not manual and not first and self.state.ok and T.dongle_present() and other_audio_playing():
-                defer_since = defer_since or now
-                if now - defer_since < 1800:
-                    self._ev.wait(60); self._ev.clear(); continue
-            defer_since = None
+            # Защита звука: не опрашивать донгл, пока в другой программе идёт воспроизведение.
+            # Это касается и первого опроса, и повторов после сбоя, и ручной кнопки (её перенос показываем).
+            if self._audio_playing():
+                if manual:
+                    self.postponed.emit()
+                self._wait_for_silence()
+            if self._stopped.is_set():
+                return
             self._poll()
             off = self.state.connection == "LIGHTSPEED" and self.state.status.startswith("Наушники выключены")
             self._startup_step(off, time.time())
@@ -145,22 +188,25 @@ class Monitor(QObject):
 
     def _sleep_watch(self, wait):
         """Ждёт `wait` секунд, но просыпается сразу: по кнопке «Обновить», по сигналу смены устройств или когда появился донгл."""
-        end, present = time.time() + wait, T.dongle_present()
+        end, present, next_check = time.time() + wait, T.dongle_present(), 0.0
         while True:
             left = end - time.time()
             if left <= 0:
                 return
-            if self._ev.wait(min(self.SLICE if self._retry < 40 else self.SLICE * 5, left)):
+            if self._ev.wait(min(self.SLICE, left)):
                 return
-            now_present = T.dongle_present()
-            if now_present and not present:                 # донгл только что появился (загрузка Windows, переподключение)
-                return
-            present = now_present
+            if present:
+                continue                                    # донгл на месте — незачем перечислять HID каждую секунду
+            now = time.time()
+            if now >= next_check:
+                next_check = now + max(0.05, self.SLICE * 3)
+                if T.dongle_present():                      # донгл только что появился (загрузка Windows, переподключение)
+                    return
 
     def devices_changed(self):
         """Из окна-наблюдателя (WM_DEVICECHANGE): если наушников нет на связи — проверить сразу. На связи — не трогаем (опрос 0ACB прерывает звук)."""
         if not self.state.ok:
-            self.refresh()
+            self._nudge()
 
     def _startup_step(self, off, now):
         """Проверка «выключены ли наушники» после старта/сна с задержкой: связь после загрузки поднимается не сразу."""
